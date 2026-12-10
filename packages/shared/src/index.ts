@@ -91,3 +91,42 @@ export interface GroundingFeedbackResponse {
   message: string;      // Soothing, validating comment from AI
   suggestedAction: string; // Next step suggestion (e.g. do breathing, journal, rest)
 }
+
+// ---------------------------------------------------------------------------
+// AI Daily Journal & Companion Types
+// ---------------------------------------------------------------------------
+export type DailyMoodType =
+  | 'calm'
+  | 'anxious'
+  | 'overwhelmed'
+  | 'exhausted'
+  | 'hopeful';
+
+export interface DailyJournalRequest {
+  entry: string;
+  mood?: string;
+  title?: string;
+}
+
+export interface DailyJournalAnalysisResponse {
+  reflection: string;
+  emotionalThemes: string[];
+  groundedInsight: string;
+  microAction: string;
+  promptForTomorrow?: string;
+}
+
+export interface JournalEntryRecord {
+  id: string;
+  user_id: string;
+  title?: string;
+  mood?: string;
+  raw_entry: string;
+  reframed_entry?: string;
+  distortions?: string[];
+  ai_reflection?: string;
+  emotional_themes?: string[];
+  actionable_insight?: string;
+  prompt_for_tomorrow?: string;
+  created_at: string;
+}

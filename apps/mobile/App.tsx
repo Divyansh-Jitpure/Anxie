@@ -9,6 +9,7 @@ import {
   Platform,
   ActivityIndicator,
   KeyboardAvoidingView,
+  Keyboard,
   NativeModules,
   StyleSheet,
   Alert,
@@ -40,12 +41,23 @@ import {
   ChevronLeft,
   Calendar,
   Activity,
+  BookOpen,
+  Feather,
+  CheckCircle2,
+  AlertCircle,
+  Lightbulb,
+  Paperclip,
+  Bookmark,
+  Clock,
 } from 'lucide-react-native';
 import {
   BOX_BREATHING_PHASES,
   GROUNDING_STEPS,
   GroundingLogEntry,
   GroundingFeedbackResponse,
+  DailyJournalAnalysisResponse,
+  JournalEntryRecord,
+  DailyMoodType,
 } from '@anxie/shared';
 import { supabase } from './supabase';
 import BiometricGuard from './components/BiometricGuard';
@@ -114,6 +126,25 @@ const getApiUrl = () => {
   return `http://${hostname}:3000/api/calm`;
 };
 
+const getJournalApiUrl = () => {
+  let hostname = 'localhost';
+  const hostUri = Constants.expoConfig?.hostUri || Constants.manifest?.hostUri;
+  if (hostUri) {
+    hostname = hostUri.split(':')[0];
+  } else if (NativeModules.SourceCode && NativeModules.SourceCode.scriptURL) {
+    try {
+      const { scriptURL } = NativeModules.SourceCode;
+      const address = scriptURL.split('://')[1].split('/')[0];
+      hostname = address.split(':')[0];
+    } catch (_) { /* keep default */ }
+  }
+
+  if (hostname === 'localhost' && Platform.OS === 'android') {
+    return 'http://10.0.2.2:3000/api/journal';
+  }
+  return `http://${hostname}:3000/api/journal`;
+};
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -124,7 +155,106 @@ type ScreenState =
   | 'grounding_steps'
   | 'grounding_final_distress'
   | 'feedback'
-  | 'history';
+  | 'history'
+  | 'journal';
+
+const FONT_SERIF = Platform.select({ ios: 'Georgia', android: 'serif', default: 'serif' });
+
+const DIARY = {
+  paper: '#fbf8f1',
+  paperDarker: '#f3ece0',
+  paperBorder: '#e4dac8',
+  coverBg: '#181512',
+  deskBg: '#0e0c0a',
+  ink: '#1c1917',
+  inkMuted: '#57534e',
+  inkFaint: '#a8a29e',
+  ruledLine: 'rgba(180, 195, 210, 0.45)',
+  waxSeal: '#881337',
+  waxSealBorder: '#be123c',
+  goldRibbon: '#d97706',
+};
+
+const MOOD_STAMPS: {
+  key: DailyMoodType;
+  label: string;
+  icon: string;
+  inkColor: string;
+  inkBorder: string;
+  inkBg: string;
+}[] = [
+  { key: 'calm', label: 'CALM', icon: '🌿', inkColor: '#15803d', inkBorder: '#16a34a', inkBg: 'rgba(34, 197, 94, 0.12)' },
+  { key: 'anxious', label: 'ANXIOUS', icon: '⚡', inkColor: '#b45309', inkBorder: '#d97706', inkBg: 'rgba(245, 158, 11, 0.12)' },
+  { key: 'overwhelmed', label: 'OVERWHELMED', icon: '🌧️', inkColor: '#4338ca', inkBorder: '#6366f1', inkBg: 'rgba(99, 102, 241, 0.12)' },
+  { key: 'exhausted', label: 'EXHAUSTED', icon: '🔋', inkColor: '#be123c', inkBorder: '#e11d48', inkBg: 'rgba(244, 63, 94, 0.12)' },
+  { key: 'hopeful', label: 'HOPEFUL', icon: '✨', inkColor: '#a16207', inkBorder: '#ca8a04', inkBg: 'rgba(234, 179, 8, 0.15)' },
+];
+
+const WASHI_PROMPTS = [
+  { text: 'Today felt heavy because...', bg: '#fef08a', color: '#713f12' },
+  { text: 'Something that drained me was...', bg: '#fee2e2', color: '#991b1b' },
+  { text: 'A small moment of quiet today was...', bg: '#d1fae5', color: '#065f46' },
+  { text: 'What I really need right now is...', bg: '#e0e7ff', color: '#3730a3' },
+  { text: 'I want to forgive myself for...', bg: '#fce7f3', color: '#831843' },
+];
+
+const formatDiaryHeader = (isoString?: string) => {
+  const d = isoString ? new Date(isoString) : new Date();
+  const weekday = d.toLocaleDateString(undefined, { weekday: 'long' }).toUpperCase();
+  const dateStr = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return { weekday, dateStr, timeStr };
+};
+
+const getMoodBadge = (moodKey?: string) => {
+  const found = MOOD_STAMPS.find(m => m.key === moodKey?.toLowerCase());
+  if (found) return `${found.icon} ${found.label}`;
+  if (!moodKey) return '📝 REFLECTION';
+  return moodKey.toUpperCase();
+};
+
+const parseJournalEntry = (entry: JournalEntryRecord) => {
+  let title = entry.title || '';
+  let mood = entry.mood || '';
+  let text = entry.raw_entry || '';
+
+  try {
+    if (entry.raw_entry && entry.raw_entry.startsWith('{')) {
+      const parsed = JSON.parse(entry.raw_entry);
+      title = parsed.title || title;
+      mood = parsed.mood || mood;
+      text = parsed.text || text;
+    }
+  } catch (_) {}
+
+  let reflection = entry.reframed_entry || entry.ai_reflection || '';
+  let groundedInsight = entry.actionable_insight || '';
+  let microAction = '';
+  let promptForTomorrow = entry.prompt_for_tomorrow || '';
+
+  try {
+    if (entry.reframed_entry && entry.reframed_entry.startsWith('{')) {
+      const parsed = JSON.parse(entry.reframed_entry);
+      reflection = parsed.reflection || reflection;
+      groundedInsight = parsed.groundedInsight || groundedInsight;
+      microAction = parsed.microAction || microAction;
+      promptForTomorrow = parsed.promptForTomorrow || promptForTomorrow;
+    }
+  } catch (_) {}
+
+  const themes = entry.distortions || entry.emotional_themes || [];
+
+  return {
+    title,
+    mood,
+    text,
+    reflection,
+    groundedInsight,
+    microAction,
+    promptForTomorrow,
+    themes,
+  };
+};
 
 // ===========================================================================
 // App
@@ -141,6 +271,34 @@ export default function App() {
   const [distressLogs, setDistressLogs] = useState<DistressLog[]>([]);
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
   const [isClearingLogs, setIsClearingLogs] = useState(false);
+
+  // Daily Journal State
+  const [journalSubTab, setJournalSubTab] = useState<'write' | 'entries'>('write');
+  const [journalTitle, setJournalTitle] = useState('');
+  const [journalMood, setJournalMood] = useState<DailyMoodType>('anxious');
+  const [journalText, setJournalText] = useState('');
+  const [isSubmittingJournal, setIsSubmittingJournal] = useState(false);
+  const [journalResult, setJournalResult] = useState<DailyJournalAnalysisResponse | null>(null);
+  const [journalEntries, setJournalEntries] = useState<JournalEntryRecord[]>([]);
+  const [isLoadingJournalEntries, setIsLoadingJournalEntries] = useState(false);
+  const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const diaryScrollRef = useRef<any>(null);
+
+  useEffect(() => {
+    const showSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      e => setKeyboardHeight(e.endCoordinates.height)
+    );
+    const hideSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => setKeyboardHeight(0)
+    );
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   // Settings UI State
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -425,6 +583,161 @@ export default function App() {
     }
   };
 
+  // ── Journal Fetching & Management ───────────────────────────────────────
+  const fetchJournalEntries = async (overrideUserId?: string) => {
+    const activeUserId =
+      overrideUserId ||
+      session?.user?.id ||
+      (await supabase.auth.getSession()).data.session?.user?.id;
+
+    if (!activeUserId) return;
+    setIsLoadingJournalEntries(true);
+    try {
+      const { data, error } = await supabase
+        .from('journal_entries')
+        .select('*')
+        .eq('user_id', activeUserId)
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        console.warn('Error fetching journal entries:', error.message);
+      } else if (data) {
+        setJournalEntries(data);
+      }
+    } catch (err: any) {
+      console.warn('Exception in fetchJournalEntries:', err);
+    } finally {
+      setIsLoadingJournalEntries(false);
+    }
+  };
+
+  useEffect(() => {
+    if (screen === 'journal' || journalSubTab === 'entries') {
+      fetchJournalEntries();
+    }
+  }, [screen, journalSubTab]);
+
+  const handleDeleteJournalEntry = (entryId: string) => {
+    Alert.alert(
+      'Delete Reflection',
+      'Are you sure you want to delete this journal entry?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const { error } = await supabase
+                .from('journal_entries')
+                .delete()
+                .eq('id', entryId);
+
+              if (error) {
+                Alert.alert('Error', error.message);
+              } else {
+                setJournalEntries(prev => prev.filter(e => e.id !== entryId));
+              }
+            } catch (err: any) {
+              Alert.alert('Error', err.message || 'Could not delete entry');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleSubmitJournal = async () => {
+    if (!journalText.trim()) {
+      Alert.alert('Empty Reflection', 'Please write a reflection before submitting.');
+      return;
+    }
+
+    setIsSubmittingJournal(true);
+    setJournalResult(null);
+
+    const apiUrl = getJournalApiUrl();
+    console.log('Submitting daily journal to:', apiUrl);
+
+    try {
+      const res = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: journalTitle.trim(),
+          mood: journalMood,
+          entry: journalText.trim(),
+        }),
+      });
+
+      const data: DailyJournalAnalysisResponse = await res.json();
+      if (!res.ok) throw new Error((data as any).error || 'Failed to analyze journal entry');
+
+      setJournalResult(data);
+
+      // Save entry to Supabase database
+      let activeUserId = session?.user?.id;
+      if (!activeUserId) {
+        try {
+          const { data: authData } = await supabase.auth.getSession();
+          activeUserId = authData.session?.user?.id;
+          if (authData.session) setSession(authData.session);
+        } catch (_) {}
+      }
+
+      if (activeUserId) {
+        const rawPayload = JSON.stringify({
+          title: journalTitle.trim(),
+          mood: journalMood,
+          text: journalText.trim(),
+        });
+
+        const reframedPayload = JSON.stringify({
+          reflection: data.reflection,
+          groundedInsight: data.groundedInsight,
+          microAction: data.microAction,
+          promptForTomorrow: data.promptForTomorrow,
+        });
+
+        const { data: inserted, error: insertError } = await supabase
+          .from('journal_entries')
+          .insert([
+            {
+              user_id: activeUserId,
+              raw_entry: rawPayload,
+              reframed_entry: reframedPayload,
+              distortions: data.emotionalThemes,
+            },
+          ])
+          .select()
+          .maybeSingle();
+
+        if (insertError) {
+          console.warn('Failed to save journal entry to database:', insertError.message);
+        } else if (inserted) {
+          console.log('Saved journal entry to database successfully!', inserted.id);
+          setJournalEntries(prev => [inserted, ...prev.filter(e => e.id !== inserted.id)]);
+        }
+      }
+    } catch (err: any) {
+      console.warn('Error analyzing journal entry:', err);
+      // Compassionate offline fallback
+      const fallbackData: DailyJournalAnalysisResponse = {
+        reflection:
+          'Thank you for writing down your thoughts today. It sounds like you navigated a lot, and taking time to write is a profound act of self-care. Be gentle with yourself tonight.',
+        emotionalThemes: ['Daily Reflection', 'Emotional Processing', 'Self-Care'],
+        groundedInsight:
+          'A single challenging day does not define your trajectory. Give yourself permission to pause and recharge.',
+        microAction:
+          'Softly roll your shoulders back, un-clench your jaw, and take three slow, deep breaths.',
+        promptForTomorrow: 'What is one kind thing you can give yourself permission to do tomorrow?',
+      };
+      setJournalResult(fallbackData);
+    } finally {
+      setIsSubmittingJournal(false);
+    }
+  };
+
   // Breathing state
   const [breathingPhaseIdx, setBreathingPhaseIdx] = useState(0);
   const [breathingTimeLeft, setBreathingTimeLeft] = useState(4);
@@ -620,6 +933,16 @@ export default function App() {
   const reliefRate = totalSessions > 0 ? Math.round((improvedSessions / totalSessions) * 100) : 0;
   const chartLogs = distressLogs.slice(0, 6).reverse();
 
+  // Dynamic diary ruled lines calculation
+  const diaryLineCount = Math.max(
+    14,
+    journalText.split('\n').reduce((acc, line) => {
+      const wrapped = Math.max(1, Math.ceil((line.length || 1) / 32));
+      return acc + wrapped;
+    }, 0) + 4
+  );
+  const diaryBoxHeight = Math.max(340, diaryLineCount * 32);
+
   // =======================================================================
   // JSX
   // =======================================================================
@@ -631,7 +954,7 @@ export default function App() {
         {/* ── Header ─────────────────────────────────────────────────── */}
         <View style={s.header}>
           <View style={s.headerLeft}>
-            {screen === 'history' ? (
+            {screen === 'history' || screen === 'journal' ? (
               <TouchableOpacity onPress={() => setScreen('idle')} style={{ marginRight: 6 }}>
                 <ChevronLeft size={22} color={C.zinc100} />
               </TouchableOpacity>
@@ -640,7 +963,11 @@ export default function App() {
               <Heart size={18} color={C.white} />
             </View>
             <Text style={s.headerTitle}>
-              {screen === 'history' ? 'Your Progress' : 'Anxie AI'}
+              {screen === 'history'
+                ? 'Your Progress'
+                : screen === 'journal'
+                ? 'Daily Journal'
+                : 'Anxie AI'}
             </Text>
           </View>
           {screen === 'idle' ? (
@@ -659,6 +986,17 @@ export default function App() {
                 <Trash2 size={16} color={C.zinc400} />
               )}
             </TouchableOpacity>
+          ) : screen === 'journal' && journalResult ? (
+            <TouchableOpacity
+              onPress={() => {
+                setJournalResult(null);
+                setJournalTitle('');
+                setJournalText('');
+              }}
+              style={s.closeBtn}
+            >
+              <RotateCcw size={16} color={C.zinc400} />
+            </TouchableOpacity>
           ) : (
             <TouchableOpacity onPress={resetAll} style={s.closeBtn}>
               <X size={16} color={C.zinc400} />
@@ -669,7 +1007,7 @@ export default function App() {
         {/* ── Content ─────────────────────────────────────────────────── */}
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={s.content}
+          style={[s.content, screen === 'journal' && { justifyContent: 'flex-start', marginVertical: 0 }]}
         >
           {/* ░░ IDLE ░░ */}
           {screen === 'idle' && (
@@ -711,11 +1049,25 @@ export default function App() {
                 </TouchableOpacity>
 
                 <TouchableOpacity
+                  onPress={() => { setScreen('journal'); setJournalSubTab('write'); }}
+                  style={s.secondaryBtn}
+                >
+                  <View style={s.secondaryBtnLeft}>
+                    <BookOpen size={20} color={C.teal400} />
+                    <View>
+                      <Text style={s.secondaryTitle}>Daily AI Journal & Reflection</Text>
+                      <Text style={s.secondaryDesc}>Express your day & get warm AI reflections</Text>
+                    </View>
+                  </View>
+                  <ArrowRight size={18} color={C.zinc600} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
                   onPress={() => setScreen('history')}
                   style={s.secondaryBtn}
                 >
                   <View style={s.secondaryBtnLeft}>
-                    <BarChart2 size={20} color={C.teal400} />
+                    <BarChart2 size={20} color={C.amber400} />
                     <View>
                       <Text style={s.secondaryTitle}>Your Progress & History</Text>
                       <Text style={s.secondaryDesc}>
@@ -1160,12 +1512,470 @@ export default function App() {
               </View>
             </ScrollView>
           )}
+
+          {/* ░░ ACTUAL DIARY NOTEBOOK SCREEN ░░ */}
+          {screen === 'journal' && (
+            <ScrollView
+              ref={diaryScrollRef}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={[
+                s.diaryScreenContainer,
+                { paddingBottom: keyboardHeight > 0 ? 120 : 36 },
+              ]}
+            >
+              {/* Hanging Bookmark Tabs on Top of Desk */}
+              <View style={s.diaryTabRow}>
+                <TouchableOpacity
+                  onPress={() => setJournalSubTab('write')}
+                  style={[s.diaryTabBtn, journalSubTab === 'write' ? s.diaryTabBtnActive : s.diaryTabBtnInactive]}
+                >
+                  <Feather size={14} color={journalSubTab === 'write' ? DIARY.ink : '#78716c'} />
+                  <Text
+                    style={[
+                      s.diaryTabBtnText,
+                      journalSubTab === 'write' ? s.diaryTabBtnTextActive : s.diaryTabBtnTextInactive,
+                    ]}
+                  >
+                    Today's Page
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={() => setJournalSubTab('entries')}
+                  style={[s.diaryTabBtn, journalSubTab === 'entries' ? s.diaryTabBtnActive : s.diaryTabBtnInactive]}
+                >
+                  <BookOpen size={14} color={journalSubTab === 'entries' ? DIARY.ink : '#78716c'} />
+                  <Text
+                    style={[
+                      s.diaryTabBtnText,
+                      journalSubTab === 'entries' ? s.diaryTabBtnTextActive : s.diaryTabBtnTextInactive,
+                    ]}
+                  >
+                    Past Pages ({journalEntries.length})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* ── Sub-Tab 1: WRITE OR COMPANION REFLECTION ── */}
+              {journalSubTab === 'write' && (
+                <>
+                  {journalResult ? (
+                    /* ── COMPANION REFLECTION: LETTER TUCKED IN DIARY ── */
+                    <View style={s.diaryPageCanvas}>
+                      {/* Top Spiral Wire Binding */}
+                      <View style={s.spiralBindingHeader}>
+                        {[0, 1, 2, 3, 4, 5, 6, 7].map(n => (
+                          <View key={n} style={s.spiralHoleUnit}>
+                            <View style={s.spiralPunchDark} />
+                            <View style={s.spiralMetalLoop} />
+                          </View>
+                        ))}
+                      </View>
+
+                      {/* Golden Silk Bookmark Ribbon Peeking from Top Right */}
+                      <View style={s.silkRibbonWrapper} pointerEvents="none">
+                        <View style={s.silkRibbonBody} />
+                        <View style={s.silkRibbonTail} />
+                      </View>
+
+                      {/* Letter pinned with Paperclip */}
+                      <View style={s.letterStationeryContainer}>
+                        {/* Paperclip Header */}
+                        <View style={s.letterClipHeader}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Paperclip size={18} color="#78716c" />
+                            <Text style={s.letterHeaderPill}>A LETTER FROM ANXIE</Text>
+                          </View>
+                          <Text style={s.letterDateStamp}>Tucked in Today's Page</Text>
+                        </View>
+
+                        {/* Salutation */}
+                        <Text style={s.letterSalutation}>Dear friend,</Text>
+
+                        {/* Reflection in deep carbon ink serif font */}
+                        <Text style={s.letterReflectionBody}>"{journalResult.reflection}"</Text>
+
+                        {/* Emotional Themes Ink Stamps */}
+                        {journalResult.emotionalThemes && journalResult.emotionalThemes.length > 0 && (
+                          <View style={s.letterThemeSection}>
+                            <Text style={s.letterSectionLabel}>THEMES FELT TODAY:</Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                              {journalResult.emotionalThemes.map((theme, idx) => (
+                                <View key={idx} style={s.inkThemeBadge}>
+                                  <Text style={s.inkThemeBadgeText}>🏷️ {theme}</Text>
+                                </View>
+                              ))}
+                            </View>
+                          </View>
+                        )}
+
+                        {/* Grounded Insight Note */}
+                        {journalResult.groundedInsight ? (
+                          <View style={s.antiqueInsightBox}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <Lightbulb size={15} color="#b45309" />
+                              <Text style={s.antiqueInsightTitle}>GROUNDED PERSPECTIVE</Text>
+                            </View>
+                            <Text style={s.antiqueInsightText}>{journalResult.groundedInsight}</Text>
+                          </View>
+                        ) : null}
+
+                        {/* Somatic Micro-Action Card */}
+                        {journalResult.microAction ? (
+                          <View style={s.antiqueActionBox}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <CheckCircle2 size={15} color="#047857" />
+                              <Text style={s.antiqueActionTitle}>GENTLE STEP FOR TONIGHT</Text>
+                            </View>
+                            <Text style={s.antiqueActionText}>{journalResult.microAction}</Text>
+                          </View>
+                        ) : null}
+
+                        {/* Tomorrow's Seed Card */}
+                        {journalResult.promptForTomorrow ? (
+                          <View style={s.antiqueTomorrowBox}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <Bookmark size={15} color="#4338ca" />
+                              <Text style={s.antiqueTomorrowTitle}>SEED FOR TOMORROW</Text>
+                            </View>
+                            <Text style={s.antiqueTomorrowText}>{journalResult.promptForTomorrow}</Text>
+                          </View>
+                        ) : null}
+
+                        {/* Bottom Actions */}
+                        <View style={{ gap: 10, marginTop: 14 }}>
+                          <TouchableOpacity
+                            onPress={() => {
+                              setJournalResult(null);
+                              setJournalTitle('');
+                              setJournalText('');
+                            }}
+                            style={s.waxSealButton}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                              <Feather size={16} color="#ffffff" />
+                              <Text style={s.waxSealButtonText}>Turn to a Fresh Page</Text>
+                            </View>
+                          </TouchableOpacity>
+
+                          <TouchableOpacity
+                            onPress={() => setJournalSubTab('entries')}
+                            style={s.archiveOutlineBtn}
+                          >
+                            <Text style={s.archiveOutlineBtnText}>
+                              Browse Diary Archive ({journalEntries.length} pages)
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    </View>
+                  ) : (
+                    /* ── THE OPEN DIARY NOTEBOOK PAGE ── */
+                    <View style={s.diaryPageCanvas}>
+                      {/* Top Spiral Wire Binding Loops */}
+                      <View style={s.spiralBindingHeader}>
+                        {[0, 1, 2, 3, 4, 5, 6, 7].map(n => (
+                          <View key={n} style={s.spiralHoleUnit}>
+                            <View style={s.spiralPunchDark} />
+                            <View style={s.spiralMetalLoop} />
+                          </View>
+                        ))}
+                      </View>
+
+                      {/* Golden Silk Bookmark Ribbon Peeking from Top Right */}
+                      <View style={s.silkRibbonWrapper} pointerEvents="none">
+                        <View style={s.silkRibbonBody} />
+                        <View style={s.silkRibbonTail} />
+                      </View>
+
+                      {/* Top Inked Date Stamp */}
+                      <View style={s.diaryDateStampRow}>
+                        <View style={{ gap: 2 }}>
+                          <Text style={s.diaryDateStampWeekday}>
+                            {formatDiaryHeader().weekday}
+                          </Text>
+                          <Text style={s.diaryDateStampFull}>
+                            {formatDiaryHeader().dateStr}
+                          </Text>
+                        </View>
+                        <View style={s.diaryTimestampBadge}>
+                          <Clock size={11} color={DIARY.inkMuted} />
+                          <Text style={s.diaryTimestampText}>{formatDiaryHeader().timeStr}</Text>
+                        </View>
+                      </View>
+
+                      {/* Mood Rubber Stamps Row */}
+                      <View style={{ gap: 6, marginVertical: 8 }}>
+                        <Text style={s.inkSectionLabel}>STAMP YOUR MOOD:</Text>
+                        <ScrollView
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
+                        >
+                          {MOOD_STAMPS.map(m => {
+                            const isSelected = journalMood === m.key;
+                            return (
+                              <TouchableOpacity
+                                key={m.key}
+                                onPress={() => setJournalMood(m.key)}
+                                style={[
+                                  s.moodRubberStamp,
+                                  isSelected && {
+                                    borderColor: m.inkBorder,
+                                    backgroundColor: m.inkBg,
+                                  },
+                                ]}
+                              >
+                                <Text style={s.moodStampEmoji}>{m.icon}</Text>
+                                <Text
+                                  style={[
+                                    s.moodStampText,
+                                    isSelected && { color: m.inkColor, fontWeight: '800' },
+                                  ]}
+                                >
+                                  {m.label}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </ScrollView>
+                      </View>
+
+                      {/* Washi Tape Prompts */}
+                      <View style={{ gap: 6, marginVertical: 4 }}>
+                        <Text style={s.inkSectionLabel}>SUGGESTIONS (TAP TO ADD):</Text>
+                        <ScrollView
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
+                        >
+                          {WASHI_PROMPTS.map((w, i) => (
+                            <TouchableOpacity
+                              key={i}
+                              onPress={() => {
+                                setJournalText(prev => (prev ? `${prev}\n\n${w.text} ` : `${w.text} `));
+                              }}
+                              style={[s.washiTapeChip, { backgroundColor: w.bg }]}
+                            >
+                              <Text style={[s.washiTapeText, { color: w.color }]}>🏷️ {w.text}</Text>
+                            </TouchableOpacity>
+                          ))}
+                        </ScrollView>
+                      </View>
+
+                      {/* Ruled Title Line */}
+                      <View style={s.diaryTitleBox}>
+                        <TextInput
+                          value={journalTitle}
+                          onChangeText={setJournalTitle}
+                          placeholder="Entry Title (e.g. A restless afternoon)..."
+                          placeholderTextColor={DIARY.inkFaint}
+                          style={s.diaryTitleInput}
+                        />
+                      </View>
+
+                      {/* Ruled Notebook Writing Canvas */}
+                      <View style={[s.diaryWritingBox, { minHeight: diaryBoxHeight }]}>
+                        {/* Blue horizontal ruled lines that expand with content */}
+                        <View style={s.diaryRuledLinesBg} pointerEvents="none">
+                          {Array.from({ length: diaryLineCount }).map((_, i) => (
+                            <View key={i} style={s.diarySingleRuledLine} />
+                          ))}
+                        </View>
+
+                        {/* Main multi-line text input — whole page scrolls instead of inner text */}
+                        <TextInput
+                          value={journalText}
+                          onChangeText={setJournalText}
+                          placeholder="Dear Diary, today was...&#10;(Write freely, without judgment. Your words are safe here.)"
+                          placeholderTextColor={DIARY.inkFaint}
+                          multiline
+                          scrollEnabled={false}
+                          textAlignVertical="top"
+                          style={[s.diaryBodyInput, { minHeight: diaryBoxHeight }]}
+                        />
+                      </View>
+
+                      {/* Bottom Page Stats: Word Count & Clear Option */}
+                      <View style={s.diaryPageFooterRow}>
+                        <Text style={s.diaryWordCountText}>
+                          {journalText.trim() ? `${journalText.trim().split(/\s+/).length} words` : '0 words'} • {journalText.length} chars
+                        </Text>
+                        {journalText.length > 0 && (
+                          <TouchableOpacity
+                            onPress={() => {
+                              setJournalText('');
+                              setJournalTitle('');
+                            }}
+                          >
+                            <Text style={s.diaryTearPageText}>Tear page / Clear</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+
+                      {/* Wax Seal Submission Button */}
+                      <TouchableOpacity
+                        onPress={handleSubmitJournal}
+                        disabled={isSubmittingJournal || !journalText.trim()}
+                        style={[
+                          s.waxSealButton,
+                          (!journalText.trim() || isSubmittingJournal) && { opacity: 0.6 },
+                        ]}
+                      >
+                        {isSubmittingJournal ? (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                            <ActivityIndicator size="small" color="#fff" />
+                            <Text style={s.waxSealButtonText}>Lighting candle & reflecting...</Text>
+                          </View>
+                        ) : (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                            <Feather size={16} color="#fff" />
+                            <Text style={s.waxSealButtonText}>Seal Entry & Reflect with Anxie</Text>
+                          </View>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </>
+              )}
+
+              {/* ── Sub-Tab 2: PAST DIARY PAGES ARCHIVE ── */}
+              {journalSubTab === 'entries' && (
+                <View style={{ gap: 16, width: '100%' }}>
+                  <View style={s.archiveHeaderBar}>
+                    <View style={{ gap: 2 }}>
+                      <Text style={s.archiveHeaderTitle}>YOUR DIARY ARCHIVE</Text>
+                      <Text style={s.archiveHeaderSub}>
+                        {journalEntries.length} {journalEntries.length === 1 ? 'page bound' : 'pages bound'}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => setJournalSubTab('write')}
+                      style={s.newEntryMiniBtn}
+                    >
+                      <Feather size={13} color="#fff" />
+                      <Text style={s.newEntryMiniBtnText}>New Page</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {isLoadingJournalEntries ? (
+                    <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+                      <ActivityIndicator color={C.teal400} />
+                      <Text style={{ color: C.zinc400, fontSize: 13, marginTop: 8, fontFamily: FONT_SERIF }}>
+                        Opening diary archive...
+                      </Text>
+                    </View>
+                  ) : journalEntries.length === 0 ? (
+                    <View style={s.emptyDiaryCard}>
+                      <BookOpen size={36} color="#78716c" />
+                      <Text style={s.emptyDiaryTitle}>Your Diary is Quiet</Text>
+                      <Text style={s.emptyDiaryDesc}>
+                        You haven't written any diary pages yet. Take a quiet moment to write about your day.
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => setJournalSubTab('write')}
+                        style={s.emptyWritePageBtn}
+                      >
+                        <Text style={s.emptyWritePageBtnText}>Open Today's Page</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    journalEntries.map(entry => {
+                      const parsed = parseJournalEntry(entry);
+                      const isExpanded = expandedEntryId === entry.id;
+
+                      return (
+                        <View key={entry.id} style={s.pastDiaryPageCard}>
+                          {/* Top Row: Date Stamp + Mood Stamp + Delete */}
+                          <View style={s.pastPageTopRow}>
+                            <View style={{ gap: 1 }}>
+                              <Text style={s.pastPageDateStamp}>{formatLogDate(entry.created_at)}</Text>
+                            </View>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                              {parsed.mood ? (
+                                <View style={s.pastPageMoodStamp}>
+                                  <Text style={s.pastPageMoodStampText}>{getMoodBadge(parsed.mood)}</Text>
+                                </View>
+                              ) : null}
+                              <TouchableOpacity
+                                onPress={() => handleDeleteJournalEntry(entry.id)}
+                                style={{ padding: 4 }}
+                              >
+                                <Trash2 size={14} color="#a8a29e" />
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+
+                          {/* Title */}
+                          {parsed.title ? (
+                            <Text style={s.pastPageTitle}>{parsed.title}</Text>
+                          ) : null}
+
+                          {/* User Diary Excerpt */}
+                          <View style={s.pastPageBodyBox}>
+                            <Text
+                              style={s.pastPageBodyText}
+                              numberOfLines={isExpanded ? undefined : 4}
+                            >
+                              "{parsed.text}"
+                            </Text>
+                            {parsed.text.length > 140 && (
+                              <TouchableOpacity
+                                onPress={() => setExpandedEntryId(isExpanded ? null : entry.id)}
+                                style={{ alignSelf: 'flex-start', marginTop: 6 }}
+                              >
+                                <Text style={s.pastPageReadMoreText}>
+                                  {isExpanded ? 'Fold back page' : 'Read full page...'}
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+
+                          {/* Stamped Themes */}
+                          {parsed.themes && parsed.themes.length > 0 && (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginVertical: 4 }}>
+                              {parsed.themes.map((theme, di) => (
+                                <View key={di} style={s.pastThemeStamp}>
+                                  <Text style={s.pastThemeStampText}>🏷️ {theme}</Text>
+                                </View>
+                              ))}
+                            </View>
+                          )}
+
+                          {/* Anxie's Reflection Note */}
+                          {parsed.reflection ? (
+                            <View style={s.pastReflectionNoteBox}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <Paperclip size={13} color="#78716c" />
+                                <Text style={s.pastReflectionNoteHeader}>ANXIE'S REFLECTION NOTE</Text>
+                              </View>
+                              <Text style={s.pastReflectionNoteBody}>"{parsed.reflection}"</Text>
+                              {parsed.groundedInsight ? (
+                                <View style={s.pastInsightMiniRow}>
+                                  <Text style={s.pastInsightMiniLabel}>Insight: </Text>
+                                  <Text style={s.pastInsightMiniText}>{parsed.groundedInsight}</Text>
+                                </View>
+                              ) : null}
+                            </View>
+                          ) : null}
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+              )}
+            </ScrollView>
+          )}
         </KeyboardAvoidingView>
 
         {/* ── Footer ──────────────────────────────────────────────────── */}
-        <View style={s.footer}>
-          <Text style={s.footerText}>Always safe, secure & anonymous</Text>
-        </View>
+        {screen !== 'journal' && (
+          <View style={s.footer}>
+            <Text style={s.footerText}>Always safe, secure & anonymous</Text>
+          </View>
+        )}
         </SafeAreaView>
 
         {/* ── Settings Overlay ── */}
@@ -1837,5 +2647,607 @@ const s = StyleSheet.create({
   reductionPillText: {
     fontSize: 10,
     fontWeight: '700',
+  },
+
+  // ── Actual Diary Notebook Styles ─────────────────────────────────────────
+  diaryScreenContainer: {
+    gap: 12,
+    paddingVertical: 8,
+    paddingBottom: 36,
+  },
+  diaryTabRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 4,
+  },
+  diaryTabBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderTopLeftRadius: 12,
+    borderTopRightRadius: 12,
+    borderWidth: 1,
+  },
+  diaryTabBtnActive: {
+    backgroundColor: DIARY.paper,
+    borderColor: DIARY.paperBorder,
+    borderBottomWidth: 0,
+  },
+  diaryTabBtnInactive: {
+    backgroundColor: DIARY.coverBg,
+    borderColor: '#2e2823',
+  },
+  diaryTabBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  diaryTabBtnTextActive: {
+    color: DIARY.ink,
+    fontFamily: FONT_SERIF,
+  },
+  diaryTabBtnTextInactive: {
+    color: '#78716c',
+  },
+  diaryPageCanvas: {
+    backgroundColor: DIARY.paper,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: DIARY.paperBorder,
+    padding: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.25,
+    shadowRadius: 10,
+    elevation: 6,
+    position: 'relative',
+  },
+  spiralBindingHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    alignItems: 'center',
+    marginBottom: 12,
+    paddingHorizontal: 12,
+  },
+  spiralHoleUnit: {
+    alignItems: 'center',
+    position: 'relative',
+    width: 14,
+    height: 16,
+  },
+  spiralPunchDark: {
+    width: 8,
+    height: 10,
+    borderRadius: 4,
+    backgroundColor: '#181512',
+  },
+  spiralMetalLoop: {
+    position: 'absolute',
+    top: -7,
+    width: 13,
+    height: 16,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: '#a8a29e',
+    backgroundColor: 'transparent',
+  },
+  silkRibbonWrapper: {
+    position: 'absolute',
+    top: -2,
+    right: 24,
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  silkRibbonBody: {
+    width: 18,
+    height: 34,
+    backgroundColor: DIARY.goldRibbon,
+    shadowColor: '#000',
+    shadowOffset: { width: 1, height: 2 },
+    shadowOpacity: 0.3,
+    shadowRadius: 3,
+  },
+  silkRibbonTail: {
+    width: 0,
+    height: 0,
+    borderLeftWidth: 9,
+    borderRightWidth: 9,
+    borderBottomWidth: 8,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    borderBottomColor: DIARY.paper,
+    transform: [{ rotate: '180deg' }],
+  },
+  diaryDateStampRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(28, 25, 23, 0.12)',
+    paddingBottom: 10,
+    marginBottom: 8,
+  },
+  diaryDateStampWeekday: {
+    fontFamily: FONT_SERIF,
+    fontSize: 13,
+    fontWeight: '800',
+    color: DIARY.ink,
+    letterSpacing: 1.5,
+  },
+  diaryDateStampFull: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    color: DIARY.inkMuted,
+  },
+  diaryTimestampBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(28, 25, 23, 0.05)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  diaryTimestampText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    color: DIARY.inkMuted,
+    fontWeight: '600',
+  },
+  inkSectionLabel: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    fontWeight: '700',
+    color: DIARY.inkMuted,
+    letterSpacing: 1.5,
+  },
+  moodRubberStamp: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#d6d3d1',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: 'transparent',
+  },
+  moodStampEmoji: {
+    fontSize: 13,
+  },
+  moodStampText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    fontWeight: '700',
+    color: DIARY.inkMuted,
+    letterSpacing: 0.5,
+  },
+  washiTapeChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: 'rgba(0,0,0,0.06)',
+  },
+  washiTapeText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  diaryTitleBox: {
+    borderBottomWidth: 1.5,
+    borderBottomColor: 'rgba(28, 25, 23, 0.35)',
+    paddingBottom: 4,
+    marginTop: 8,
+    marginBottom: 6,
+  },
+  diaryTitleInput: {
+    fontFamily: FONT_SERIF,
+    fontSize: 17,
+    fontWeight: '700',
+    color: DIARY.ink,
+    paddingHorizontal: 0,
+    paddingVertical: 2,
+  },
+  diaryWritingBox: {
+    position: 'relative',
+    marginTop: 4,
+  },
+  diaryRuledLinesBg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 0,
+  },
+  diarySingleRuledLine: {
+    height: 32,
+    width: '100%',
+    borderBottomWidth: 1,
+    borderBottomColor: DIARY.ruledLine,
+  },
+  diaryBodyInput: {
+    fontFamily: FONT_SERIF,
+    fontSize: 15,
+    lineHeight: 32,
+    color: DIARY.ink,
+    paddingHorizontal: 8,
+    paddingTop: 0,
+    zIndex: 2,
+    textAlignVertical: 'top',
+  },
+  diaryPageFooterRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(28, 25, 23, 0.1)',
+    paddingTop: 10,
+    marginTop: 8,
+  },
+  diaryWordCountText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    color: DIARY.inkFaint,
+  },
+  diaryTearPageText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    color: '#be123c',
+    fontWeight: '600',
+  },
+  waxSealButton: {
+    backgroundColor: DIARY.waxSeal,
+    borderWidth: 2,
+    borderColor: DIARY.waxSealBorder,
+    borderRadius: 9999,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 14,
+    shadowColor: '#881337',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  waxSealButtonText: {
+    color: '#ffffff',
+    fontFamily: FONT_SERIF,
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+  },
+  letterStationeryContainer: {
+    gap: 12,
+    paddingVertical: 4,
+  },
+  letterClipHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(28, 25, 23, 0.1)',
+    paddingBottom: 8,
+  },
+  letterHeaderPill: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    fontWeight: '800',
+    color: DIARY.ink,
+    letterSpacing: 1.5,
+  },
+  letterDateStamp: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    color: DIARY.inkMuted,
+    fontStyle: 'italic',
+  },
+  letterSalutation: {
+    fontFamily: FONT_SERIF,
+    fontSize: 16,
+    fontWeight: '700',
+    color: DIARY.ink,
+    fontStyle: 'italic',
+    marginTop: 4,
+  },
+  letterReflectionBody: {
+    fontFamily: FONT_SERIF,
+    fontSize: 15,
+    lineHeight: 25,
+    color: DIARY.ink,
+    fontStyle: 'italic',
+  },
+  letterThemeSection: {
+    marginVertical: 4,
+    gap: 6,
+  },
+  letterSectionLabel: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    fontWeight: '700',
+    color: DIARY.inkMuted,
+    letterSpacing: 1.5,
+  },
+  inkThemeBadge: {
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(28, 25, 23, 0.25)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: 'rgba(28, 25, 23, 0.04)',
+  },
+  inkThemeBadgeText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    fontWeight: '700',
+    color: DIARY.ink,
+  },
+  antiqueInsightBox: {
+    backgroundColor: 'rgba(245, 158, 11, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.25)',
+    borderRadius: 10,
+    padding: 12,
+    gap: 6,
+  },
+  antiqueInsightTitle: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#b45309',
+    letterSpacing: 1,
+  },
+  antiqueInsightText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 13,
+    color: DIARY.ink,
+    lineHeight: 20,
+  },
+  antiqueActionBox: {
+    backgroundColor: 'rgba(16, 185, 129, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.25)',
+    borderRadius: 10,
+    padding: 12,
+    gap: 6,
+  },
+  antiqueActionTitle: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#047857',
+    letterSpacing: 1,
+  },
+  antiqueActionText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 13,
+    color: DIARY.ink,
+    lineHeight: 20,
+  },
+  antiqueTomorrowBox: {
+    backgroundColor: 'rgba(99, 102, 241, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(99, 102, 241, 0.25)',
+    borderRadius: 10,
+    padding: 12,
+    gap: 6,
+  },
+  antiqueTomorrowTitle: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#4338ca',
+    letterSpacing: 1,
+  },
+  antiqueTomorrowText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 13,
+    color: DIARY.ink,
+    lineHeight: 20,
+    fontStyle: 'italic',
+  },
+  archiveOutlineBtn: {
+    width: '100%',
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(28, 25, 23, 0.25)',
+    alignItems: 'center',
+  },
+  archiveOutlineBtnText: {
+    fontFamily: FONT_SERIF,
+    color: DIARY.inkMuted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  archiveHeaderBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 4,
+  },
+  archiveHeaderTitle: {
+    color: C.zinc200,
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 2,
+  },
+  archiveHeaderSub: {
+    color: C.zinc500,
+    fontSize: 11,
+    fontFamily: FONT_SERIF,
+  },
+  newEntryMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: DIARY.waxSeal,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  newEntryMiniBtnText: {
+    color: '#fff',
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  emptyDiaryCard: {
+    backgroundColor: DIARY.paper,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: DIARY.paperBorder,
+    padding: 32,
+    alignItems: 'center',
+    gap: 10,
+  },
+  emptyDiaryTitle: {
+    fontFamily: FONT_SERIF,
+    fontSize: 17,
+    fontWeight: '700',
+    color: DIARY.ink,
+  },
+  emptyDiaryDesc: {
+    fontFamily: FONT_SERIF,
+    fontSize: 13,
+    color: DIARY.inkMuted,
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  emptyWritePageBtn: {
+    marginTop: 8,
+    backgroundColor: DIARY.waxSeal,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 9999,
+  },
+  emptyWritePageBtnText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#fff',
+  },
+  pastDiaryPageCard: {
+    backgroundColor: DIARY.paper,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: DIARY.paperBorder,
+    padding: 16,
+    gap: 10,
+    position: 'relative',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.15,
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  pastPageTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  pastPageDateStamp: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    color: DIARY.inkMuted,
+    fontWeight: '700',
+  },
+  pastPageMoodStamp: {
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#d6d3d1',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  pastPageMoodStampText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    fontWeight: '700',
+    color: DIARY.ink,
+  },
+  pastPageTitle: {
+    fontFamily: FONT_SERIF,
+    fontSize: 16,
+    fontWeight: '700',
+    color: DIARY.ink,
+  },
+  pastPageBodyBox: {
+    backgroundColor: 'rgba(28, 25, 23, 0.02)',
+    paddingRight: 4,
+  },
+  pastPageBodyText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 13,
+    color: DIARY.ink,
+    lineHeight: 22,
+    fontStyle: 'italic',
+  },
+  pastPageReadMoreText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    color: '#be123c',
+    fontWeight: '700',
+  },
+  pastThemeStamp: {
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(28, 25, 23, 0.2)',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 5,
+    backgroundColor: 'rgba(28, 25, 23, 0.03)',
+  },
+  pastThemeStampText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    fontWeight: '600',
+    color: DIARY.ink,
+  },
+  pastReflectionNoteBox: {
+    backgroundColor: 'rgba(28, 25, 23, 0.04)',
+    borderWidth: 1,
+    borderColor: 'rgba(28, 25, 23, 0.12)',
+    borderRadius: 10,
+    padding: 12,
+    gap: 6,
+  },
+  pastReflectionNoteHeader: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    fontWeight: '800',
+    color: DIARY.inkMuted,
+    letterSpacing: 1,
+  },
+  pastReflectionNoteBody: {
+    fontFamily: FONT_SERIF,
+    fontSize: 12,
+    color: DIARY.ink,
+    lineHeight: 18,
+    fontStyle: 'italic',
+  },
+  pastInsightMiniRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: 4,
+    paddingTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(28, 25, 23, 0.08)',
+  },
+  pastInsightMiniLabel: {
+    fontFamily: FONT_SERIF,
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#b45309',
+  },
+  pastInsightMiniText: {
+    fontFamily: FONT_SERIF,
+    fontSize: 11,
+    color: DIARY.inkMuted,
   },
 });
